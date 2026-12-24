@@ -86,3 +86,11 @@ reports/figures/*
 !reports/figures/.gitkeep
 reports/tables/*
 !reports/tables/.gitkeep
+artifacts/
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.sqlite3-*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
