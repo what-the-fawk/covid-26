@@ -4,6 +4,7 @@ version = "0.2.0"
 description = "A deep learning service that classifies chest X-rays to identify signs of disease."
 requires-python = "==3.12.9"
 dependencies = [
+    "alembic>=1.15,<2",
     "fastapi>=0.168.4,<1",
     "numpy==2.2.4",
     "opencv-python-headless>=4.11,<6",
@@ -63,7 +64,7 @@ plugins = ["pydantic.mypy"]
 python_version = "3.12"
 strict = true
 exclude = ["^artifacts/"]
-files = ["src", "tests", "scripts"]
+files = ["src", "tests", "migrations", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

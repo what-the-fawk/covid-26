@@ -6,20 +6,12 @@
 
 ## Быстрый запуск
 
-Из корня репозитория выполните команды ниже. Понадобятся Python 3 и
-[uv](https://docs.astral.sh/uv/). Веса модели уже в репозитории. Датасет и GPU
-для запуска не нужны.
+Из корня репозитория выполните команды ниже. Понадобятся Python 3 для генерации
+секретов и Docker с Compose. Веса уже в репозитории. Датасет и GPU для запуска не нужны.
 
 ```bash
 python3 scripts/init_env.py
-uv sync --locked
-uv run python scripts/init_db.py
-uv run uvicorn radiography.main:create_app --factory --reload
-```
-
-В другом терминале проверьте готовность API.
-
-```bash
+docker compose up --build -d --wait
 curl -fsS http://127.0.0.1:8000/health
 ```
 
@@ -29,10 +21,10 @@ curl -fsS http://127.0.0.1:8000/health
 этот файл по [.env.example](.env.example) со случайными секретами и оставляет
 существующий файл без изменений. Не публикуйте его.
 
-История хранится в локальном файле `predictions.sqlite3`. Скрипт
-`scripts/init_db.py` создаёт недостающие таблицы в SQLite и сохраняет существующие
-предсказания при повторном запуске. Для другой локальной базы задайте
-`DATABASE_URL` в формате `sqlite:///./my_history.sqlite3`.
+Compose поднимает PostgreSQL, применяет миграции Alembic и запускает API от
+пользователя `api`. Наружу открыт только порт API на `127.0.0.1`. Если порт
+занят, задайте `API_PORT` в `.env`. Команда `docker compose down` остановит
+сервис и сохранит историю в томе PostgreSQL.
 
 ## Примеры запросов
 
@@ -48,14 +40,14 @@ curl -fsS -F 'file=@data/raw/COVID-19_Radiography_Dataset/Normal/images/Normal-1
 Оценка модели на таком изображении содержательного смысла не имеет.
 
 ```bash
-uv run python -c \
+docker compose exec -T api python -c \
   'import sys; from PIL import Image; Image.linear_gradient("L").save(sys.stdout.buffer, "PNG")' \
   | curl -fsS -F 'file=@-;filename=gradient.png;type=image/png' http://127.0.0.1:8000/forward
 curl -fsS http://127.0.0.1:8000/stats
 ```
 
 Для доступа к истории получите JWT. В примере используется файл,
-который создал `scripts/init_env.py`. В шаблоне срок действия токена составляет 15 минут.
+который создал `scripts/init_env.py`. По умолчанию токен действует 30 минут.
 
 ```bash
 . ./.env
@@ -102,7 +94,7 @@ curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/hist
 ## Модель
 
 Используем [ResNet-18 из прогона tune_orig_3](models/total_runs/tune_orig_3.pt).
-В [ноутбуке обучения](https://github.com/what-the-fawk/covid-26/blob/d7947ce2c64681497d3a88947704fefd0ffec560/notebooks/baselineResNet18.ipynb) этот прогон выбран
+В [ноутбуке обучения](notebooks/baselineResNet18.ipynb) этот прогон выбран
 по validation macro-F₁ (0,9677). В итоговой таблице на тестовой части того же
 разбиения macro-F₁ равна 0,9558. Эта оценка относится к конкретному разбиению датасета.
 
@@ -114,8 +106,19 @@ curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/hist
 
 ## Разработка
 
+Для локального запуска с SQLite используйте [uv](https://docs.astral.sh/uv/).
 Версия Python закреплена в `.python-version`, зависимости — в `uv.lock`.
-После установки зависимостей выполните проверки из корня проекта.
+
+```bash
+python3 scripts/init_env.py
+uv sync --locked
+uv run alembic upgrade head
+uv run uvicorn radiography.main:create_app --factory --reload
+```
+
+По умолчанию локальная база находится в `predictions.sqlite3`. Для подключения
+к другой базе задайте `DATABASE_URL` в окружении. В Compose адрес формируется
+из параметров контейнера PostgreSQL. Применяйте миграции из корня проекта.
 
 ```bash
 uv run ruff check .
@@ -124,7 +127,7 @@ uv run mypy
 uv run pytest -q
 ```
 
-Тесты создают временную базу SQLite через SQLAlchemy и проверяют API через TestClient.
+Тесты поднимают временную SQLite через Alembic и проверяют API через TestClient.
 Для проверки модели используются настоящие веса и синтетические изображения.
 
 ### Структура кода
@@ -136,13 +139,13 @@ uv run pytest -q
 | [auth.py](src/radiography/auth.py) | Проверка учётных данных, выпуск и проверка JWT |
 | [service.py](src/radiography/service.py) | Выбор класса и сохранение предсказания |
 | [inference.py](src/radiography/inference.py) | Проверка файла, преобразования и запуск ResNet-18 |
-| [db/](src/radiography/db) | ORM, запросы истории и статистики |
-| [tests/](tests) | Тесты API, модели и расчёта квантилей |
+| [db/](src/radiography/db), [migrations/](migrations) | ORM, запросы истории и статистики, версии схемы |
+| [tests/](tests) | Тесты API, модели, расчёта квантилей и миграций |
 
 ## План проекта
 
 1. Изучение данных и [EDA](notebooks/EDA.ipynb).
-2. Обзор подходов и первые прототипы — [линейная модель](https://github.com/what-the-fawk/covid-26/blob/d7947ce2c64681497d3a88947704fefd0ffec560/notebooks/baselineLinearPixel.ipynb) и [ResNet-18](https://github.com/what-the-fawk/covid-26/blob/d7947ce2c64681497d3a88947704fefd0ffec560/notebooks/baselineResNet18.ipynb).
+2. Обзор подходов и первые прототипы — [линейная модель](notebooks/baselineLinearPixel.ipynb) и [ResNet-18](notebooks/baselineResNet18.ipynb).
 3. Исследование и реализация более сложных подходов.
 4. Проектирование архитектуры итогового сервиса.
 5. Интеграция лучшего ML-решения в сервис.

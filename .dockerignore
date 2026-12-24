@@ -1,0 +1,14 @@
+**
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!migrations/
+!migrations/**
+!src/
+!src/radiography/
+!src/radiography/**/*.py
+!models/
+!models/total_runs/
+!models/total_runs/tune_orig_3.pt
+**/__pycache__/
+**/*.pyc

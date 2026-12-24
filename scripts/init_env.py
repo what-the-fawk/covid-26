@@ -7,7 +7,7 @@ from secrets import token_hex
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     settings = (root / ".env.example").read_text(encoding="utf-8")
-    for key in ("ADMIN_PASSWORD", "JWT_SECRET"):
+    for key in ("ADMIN_PASSWORD", "JWT_SECRET", "POSTGRES_PASSWORD"):
         settings = settings.replace(f"{key}=\n", f"{key}={token_hex(32)}\n")
     try:
         path = root / ".env"
