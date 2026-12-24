@@ -1,8 +1,10 @@
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from secrets import token_hex
+from sqlite3 import connect
 
 import jwt
 import pytest
@@ -12,7 +14,7 @@ from pydantic import SecretStr
 
 from radiography.api import routes
 from radiography.config import Settings
-from radiography.inference import LABELS, MODEL_NAME
+from radiography.inference import LABELS
 from radiography.main import create_app
 
 
@@ -53,21 +55,32 @@ def authorization(client: TestClient, settings: Settings) -> dict[str, str]:
 def test_info_and_health(client: TestClient) -> None:
     response = client.get("/info")
     assert response.status_code == 200
-    assert response.json()["model_name"] == MODEL_NAME
+    assert response.json()["model_name"] == "ResNet-18/tune_orig_3"
     assert response.json()["labels"] == list(LABELS)
     assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_database_without_tables_is_not_ready(settings: Settings, tmp_path: Path) -> None:
-    settings.database_url = f"sqlite:///{tmp_path / 'empty.sqlite'}"
+@pytest.mark.parametrize("partial_schema", [False, True], ids=["no-table", "missing-columns"])
+def test_incomplete_database_is_not_ready(
+    settings: Settings, tmp_path: Path, partial_schema: bool
+) -> None:
+    path = tmp_path / "incomplete.sqlite"
+    if partial_schema:
+        with closing(connect(path)) as connection:
+            connection.execute("CREATE TABLE predictions (id INTEGER PRIMARY KEY)")
+    settings.database_url = f"sqlite:///{path}"
     with TestClient(create_app(settings)) as client:
         assert client.get("/health").status_code == 503
 
 
 def test_openapi_contract(client: TestClient) -> None:
     assert client.get("/docs").status_code == 200
-    paths = client.get("/openapi.json").json()["paths"]
-    assert "multipart/form-data" in paths["/forward"]["post"]["requestBody"]["content"]
+    schema = client.get("/openapi.json").json()
+    paths = schema["paths"]
+    form = paths["/forward"]["post"]["requestBody"]["content"]["multipart/form-data"]
+    body = schema["components"]["schemas"][form["schema"]["$ref"].split("/")[-1]]
+    assert "file" in body["required"]
+    assert body["properties"]["file"]["format"] == "binary"
     assert paths["/history"]["delete"]["security"] == [{"OAuth2PasswordBearer": []}]
 
 
@@ -82,8 +95,9 @@ def test_invalid_requests_do_not_enter_history(
     assert client.post("/forward", files={"file": ("x.png", too_large)}).status_code == 413
     monkeypatch.setattr(routes, "MAX_UPLOAD_BYTES", 8)
     assert client.post("/forward", files={"file": ("x.png", b"a" * 9)}).status_code == 413
-    for query in ("limit=0", "offset=-1", "label=unknown"):
+    for query in ("limit=0", "offset=-1", f"offset={2**63}", "label=unknown"):
         assert client.get(f"/history?{query}", headers=authorization).status_code == 422
+    assert client.get(f"/history/{2**63}", headers=authorization).status_code == 422
     assert client.get("/stats").json()["total"] == 0
 
 
@@ -122,6 +136,7 @@ def test_prediction_history_stats_and_clear(
     assert response.status_code == 201
     result = response.json()
     assert "private-name" not in response.text
+    assert result["model_name"] == client.get("/info").json()["model_name"]
     assert set(result["probabilities"]) == set(LABELS)
     assert sum(result["probabilities"].values()) == pytest.approx(1.0)
     assert result["label"] == max(result["probabilities"], key=result["probabilities"].get)

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, Float, Index, String, func
+from sqlalchemy import JSON, CheckConstraint, DateTime, Float, Index, String, func
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -27,6 +27,7 @@ class UTCDateTime(TypeDecorator[datetime]):
 class Prediction(Base):
     __tablename__ = "predictions"
     __table_args__ = (
+        CheckConstraint("duration_ms >= 0", name="ck_predictions_duration_nonnegative"),
         Index("ix_predictions_label_id", "label", "id"),
         {"sqlite_autoincrement": True},
     )

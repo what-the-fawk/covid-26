@@ -41,7 +41,8 @@ class PredictionRepository:
         self.session = session
 
     def check_ready(self) -> None:
-        self.session.execute(select(Prediction.id).limit(1))
+        # Check that all mapped columns exist without fetching prediction data.
+        self.session.execute(select(Prediction).limit(0))
 
     def add(
         self,

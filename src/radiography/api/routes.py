@@ -14,12 +14,13 @@ from fastapi import (
 from fastapi.security import OAuth2PasswordRequestForm
 
 from ..auth import authenticate
-from ..inference import MODEL_NAME, InvalidImageError, Label
+from ..inference import InvalidImageError, Label
 from ..service import classify
 from .dependencies import AppResources, PredictionRepositoryDep, require_admin, unauthorized
 from .schemas import Deletion, Error, Health, Info, Prediction, PredictionStats, Token
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_SQL_INTEGER = 2**63 - 1
 
 _DB_UNAVAILABLE = {"model": Error, "description": "Database unavailable"}
 router = APIRouter()
@@ -36,10 +37,10 @@ history = APIRouter(
 
 
 @router.get("/info", tags=["Service"], summary="Get service and model information")
-def info() -> Info:
+def info(resources: AppResources) -> Info:
     return Info(
         description="Classifies chest X-rays to identify signs of disease.",
-        model_name=MODEL_NAME,
+        model_name=resources.classifier.model_name,
         labels=list(Label),
     )
 
@@ -129,7 +130,7 @@ def statistics(prediction_repository: PredictionRepositoryDep) -> PredictionStat
 def list_history(
     prediction_repository: PredictionRepositoryDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_SQL_INTEGER)] = 0,
     label: Label | None = None,
 ) -> list[Prediction]:
     results = prediction_repository.list_recent(limit=limit, offset=offset, label=label)
@@ -142,7 +143,8 @@ def list_history(
     responses={404: {"model": Error, "description": "Prediction not found"}},
 )
 def get_prediction(
-    prediction_id: Annotated[int, Path(gt=0)], prediction_repository: PredictionRepositoryDep
+    prediction_id: Annotated[int, Path(gt=0, le=MAX_SQL_INTEGER)],
+    prediction_repository: PredictionRepositoryDep,
 ) -> Prediction:
     result = prediction_repository.get(prediction_id)
     if result is None:

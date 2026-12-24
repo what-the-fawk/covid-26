@@ -1,113 +1,98 @@
-# Исследование влияния области лёгких и технических артефактов на классификацию рентгенограмм
+# Исследование влияния области лёгких и технических артефактов на классификацию ренгенограмм
 
-Для экспериментов используем снимки из [COVID-19 Radiography Database](https://www.kaggle.com/datasets/tawsifurrahman/covid19-radiography-database).
-Сервис принимает один снимок и возвращает наиболее вероятный класс и оценки
-для всех четырёх классов. Это учебная модель. Её вывод не является диагнозом.
+План:
+1. Изучение [данных](https://www.kaggle.com/datasets/tawsifurrahman/covid19-radiography-database) и EDA
+2. Изучение существующих подходов для решения поставленной задачи, первые прототипы ML-моделей
+3. Исследование и реализация более сложных подходов к решению задачи
+4. Планирование архитектуры итогового сервиса
+5. Создание сервиса с имплементацией лучшего ML-решения
+6. Эксперименты с DL-архитектурами, выбор и тюнинг лучшей/лучших архитектур
+7. Финализация решения
 
-## Быстрый запуск
+Куратор: Мария Герасимова
 
-Из корня репозитория выполните команды ниже. Понадобятся Python 3 для генерации
-секретов и Docker с Compose. Веса уже в репозитории. Датасет и GPU для запуска не нужны.
+Состав: Болоников Арсений, Балаян Степан, Миронов Сергей, Тодосиева Татьяна
 
-```bash
-python3 scripts/init_env.py
-docker compose up --build -d --wait
-curl -fsS http://127.0.0.1:8000/health
-```
+## HTTP-сервис моделей
 
-[Swagger UI](http://127.0.0.1:8000/docs) позволяет загрузить файл, посмотреть
-схемы и авторизоваться через **Authorize**. Для входа используйте
-`ADMIN_USERNAME` и `ADMIN_PASSWORD` из локального `.env`. Скрипт создаёт
-этот файл по [.env.example](.env.example) со случайными секретами и оставляет
-существующий файл без изменений. Не публикуйте его.
+Сервис принимает снимок и возвращает предсказанный класс и вектор вероятностей классов.
 
-Compose поднимает PostgreSQL, применяет миграции Alembic и запускает API от
-пользователя `api`. Наружу открыт только порт API на `127.0.0.1`. Если порт
-занят, задайте `API_PORT` в `.env`. Команда `docker compose down` остановит
-сервис и сохранит историю в томе PostgreSQL.
+! Это учебный проект, результаты его предсказаний нельзя интерпретировать как как диагноз.
 
-## Примеры запросов
+### Инсталляция Docker
 
-Передайте PNG или JPEG размером до 10 МиБ и 16 мегапикселей в поле `file`.
-Для снимка из локальной копии датасета запрос выглядит так.
+Выполните из корня репозитория
 
 ```bash
-curl -fsS -F 'file=@data/raw/COVID-19_Radiography_Dataset/Normal/images/Normal-1.png' \
-  http://127.0.0.1:8000/forward
+python3 scripts/init_env.py  # генерируем секреты
+docker compose build         # собираем образы образов
+docker compose up -d         # запускаем контейнеры
+docker compose logs -f       # смотрим логи
 ```
 
-Без датасета можно проверить весь путь запроса на синтетическом градиенте.
-Оценка модели на таком изображении содержательного смысла не имеет.
+Проверка готовности — [GET /health](http://127.0.0.1:8000/health).
+
+Compose запускает PostgreSQL, применяет миграции Alembic и поднимает сервис модели с HTTP-API.
+
+Скрипт создаёт `.env` по [шаблону](.env.example) и заполняет недостающие секреты. Порт задаётся в `API_PORT` в `.env`, по умолчанию 8000.
+
+### Примеры запросов
+
+#### Swagger UI
+
+1. Откройте [Swagger UI](http://127.0.0.1:8000/docs) → [**POST /forward**](http://127.0.0.1:8000/docs#/Predictions/forward_forward_post) -> _Try it out_.
+2. В поле _file_ выберите PNG или JPEG до 10 МиБ и 16 мегапикселей.
+3. Нажмите _Execute_. В _Response body_ появятся id запроса, вероятный класс, все вероятности и время обработки.
+4. Для доступа к истории нажмите _Authorize_, введите `ADMIN_USERNAME` и `ADMIN_PASSWORD` из `.env`, это приведёт к выдаче вам JWT-токена.
+
+#### curl
+
+```bash
+API=http://127.0.0.1:8000
+curl -fsS "$API/health"
+curl -fsS -F 'file=@<вставьте путь до файла, например ./xray.png>' "$API/forward"
+curl -fsS "$API/stats"
+```
+
+Без снимка можно проверить загрузку на тестовом PNG из контейнера.
 
 ```bash
 docker compose exec -T api python -c \
   'import sys; from PIL import Image; Image.linear_gradient("L").save(sys.stdout.buffer, "PNG")' \
-  | curl -fsS -F 'file=@-;filename=gradient.png;type=image/png' http://127.0.0.1:8000/forward
-curl -fsS http://127.0.0.1:8000/stats
+  | curl -fsS -F 'file=@-;filename=gradient.png;type=image/png' "$API/forward"
 ```
 
-Для доступа к истории получите JWT. В примере используется файл,
-который создал `scripts/init_env.py`. По умолчанию токен действует 30 минут.
+Для просмотра истории введите пароль из `.env`. В примере используется стандартное имя `admin`.
 
 ```bash
-. ./.env
-TOKEN=$(curl -fsS http://127.0.0.1:8000/token \
-  --data-urlencode "username=$ADMIN_USERNAME" \
-  --data-urlencode "password=$ADMIN_PASSWORD" \
+printf 'Password: '
+read -rs PASSWORD
+TOKEN=$(curl -fsS "$API/token" --data-urlencode 'username=admin' \
+  --data-urlencode "password=$PASSWORD" \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
-curl -fsS -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8000/history?limit=5&offset=0'
+unset PASSWORD
+curl -fsS -H "Authorization: Bearer $TOKEN" "$API/history?limit=5"
 ```
 
-Следующая команда **удалит всю историю** и обнулит статистику.
+## Ручки API
 
-```bash
-curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/history
-```
-
-## API
-
-| Метод и путь | Результат | Доступ |
+| Метод и путь | Назначение | Доступ |
 | --- | --- | --- |
-| `GET /info` | Назначение, версия модели и классы | Открытый |
-| `GET /health` | Готовность модели и таблицы предсказаний | Открытый |
-| `POST /forward` | `201` и новая запись с классом и вероятностями | Открытый |
-| `GET /stats` | Число успешных вызовов, частоты классов и квантили | Открытый |
-| `POST /token` | JWT в обмен на поля формы `username` и `password` | По паролю |
-| `GET /history` | Последние записи с фильтром `label` и пагинацией `limit`, `offset` | JWT |
-| `GET /history/{prediction_id}` | Запись по идентификатору | JWT |
-| `DELETE /history` | Количество удалённых записей | JWT |
+| `GET /health` | Готовность модели и БД | Открытый |
+| `GET /info` | Название модели и список классов | Открытый |
+| `POST /forward` | Классификация снимка и запись результата (`201`) | Открытый |
+| `GET /stats` | Число предсказаний, частоты классов и p50, p95, p99 времени обработки в мс | Открытый |
+| `POST /token` | Выдача JWT по полям формы `username` и `password` | По паролю |
+| `GET /history` | История от новых записей к старым, параметры `label`, `limit` (1–100), `offset` | JWT |
+| `GET /history/{prediction_id}` | Одно предсказание по `id` | JWT |
+| `DELETE /history` | Удаление всей истории и сброс статистики | JWT |
 
-В БД попадают только идентификатор, время UTC, модель, предсказанный класс,
-вероятности и длительность обработки. Сервис не хранит снимки и имена файлов.
-У сервиса одна учётная запись оператора и общая история.
+В БД сохраняются только успешные предсказания без исходных снимков.
 
-`/stats` считает p50, p95 и p99 по успешным запросам к `/forward` с последней
-очистки истории. Время в миллисекундах измеряется с начала обработки HTTP-запроса
-до готовности предсказания. Оно включает чтение формы и запуск модели, исключает
-запись в БД и передачу ответа по сети. Для пустой истории квантили равны `null`.
+### Локальная разработка
 
-Если поле `file` отсутствует, сервис вернёт `422`, если файл повреждён или формат
-не поддерживается — `400`, при превышении лимита байтов — `413`.
-Для истории возможны `401` при отсутствии действующего токена, `403` при нехватке
-прав и `404` для неизвестной записи. При недоступной БД сервис вернёт `503`.
-
-## Модель
-
-Используем [ResNet-18 из прогона tune_orig_3](models/total_runs/tune_orig_3.pt).
-В [ноутбуке обучения](notebooks/baselineResNet18.ipynb) этот прогон выбран
-по validation macro-F₁ (0,9677). В итоговой таблице на тестовой части того же
-разбиения macro-F₁ равна 0,9558. Эта оценка относится к конкретному разбиению датасета.
-
-Модель загружается один раз при старте процесса и работает на CPU.
-Берём весь снимок без маски, переводим в оттенки серого, меняем размер до 224×224
-с помощью `INTER_AREA` и нормализуем три одинаковых канала по статистикам ImageNet.
-Порядок выходов модели — `COVID`, `Lung_Opacity`, `Normal`, `Viral Pneumonia`.
-Возвращаем softmax и класс с максимальной оценкой.
-
-## Разработка
-
-Для локального запуска с SQLite используйте [uv](https://docs.astral.sh/uv/).
-Версия Python закреплена в `.python-version`, зависимости — в `uv.lock`.
+Для запуска без Docker нужны [uv](https://docs.astral.sh/uv/) и Python из [.python-version](.python-version).
+По умолчанию используется SQLite (`predictions.sqlite3`). Для другой БД задайте `DATABASE_URL`.
 
 ```bash
 python3 scripts/init_env.py
@@ -116,9 +101,7 @@ uv run alembic upgrade head
 uv run uvicorn radiography.main:create_app --factory --reload
 ```
 
-По умолчанию локальная база находится в `predictions.sqlite3`. Для подключения
-к другой базе задайте `DATABASE_URL` в окружении. В Compose адрес формируется
-из параметров контейнера PostgreSQL. Применяйте миграции из корня проекта.
+#### Проверки
 
 ```bash
 uv run ruff check .
@@ -127,33 +110,16 @@ uv run mypy
 uv run pytest -q
 ```
 
-Тесты поднимают временную SQLite через Alembic и проверяют API через TestClient.
-Для проверки модели используются настоящие веса и синтетические изображения.
+Код сервиса расположен в [src/radiography](src/radiography), миграции в [migrations](migrations),
+тесты в [tests](tests).
 
-### Структура кода
+### Данные и модель
 
-| Путь | Ответственность |
-| --- | --- |
-| [main.py](src/radiography/main.py), [config.py](src/radiography/config.py) | Создание приложения, жизненный цикл модели и подключений, настройки |
-| [api/](src/radiography/api) | Маршруты, схемы Pydantic, внедрение сессии SQLAlchemy и проверки JWT через `Depends` |
-| [auth.py](src/radiography/auth.py) | Проверка учётных данных, выпуск и проверка JWT |
-| [service.py](src/radiography/service.py) | Выбор класса и сохранение предсказания |
-| [inference.py](src/radiography/inference.py) | Проверка файла, преобразования и запуск ResNet-18 |
-| [db/](src/radiography/db), [migrations/](migrations) | ORM, запросы истории и статистики, версии схемы |
-| [tests/](tests) | Тесты API, модели, расчёта квантилей и миграций |
+Проект исследует влияние области лёгких и технических артефактов на классификацию
+снимков из [COVID-19 Radiography Database](https://www.kaggle.com/datasets/tawsifurrahman/covid19-radiography-database).
 
-## План проекта
+Сейчас сервис использует [ResNet-18/tune_orig_3](models/total_runs/tune_orig_3.pt).
+Модель обрабатывает весь снимок на CPU. Классы — `COVID`, `Lung_Opacity`, `Normal`, `Viral Pneumonia`.
+Данная модель показала macro-$F_1$ равный $0.97$ на validation и $0.96$ на test.
 
-1. Изучение данных и [EDA](notebooks/EDA.ipynb).
-2. Обзор подходов и первые прототипы — [линейная модель](notebooks/baselineLinearPixel.ipynb) и [ResNet-18](notebooks/baselineResNet18.ipynb).
-3. Исследование и реализация более сложных подходов.
-4. Проектирование архитектуры итогового сервиса.
-5. Интеграция лучшего ML-решения в сервис.
-6. Эксперименты с DL-архитектурами, выбор и настройка лучших моделей.
-7. Финализация решения.
-
-## Команда
-
-Куратор — Мария Герасимова.
-
-Болоников Арсений, Балаян Степан, Миронов Сергей, Тодосиева Татьяна.
+[EDA](notebooks/EDA.ipynb) · [Линейная модель](notebooks/baselineLinearPixel.ipynb) · [ResNet-18](notebooks/baselineResNet18.ipynb)

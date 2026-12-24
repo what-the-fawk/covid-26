@@ -10,7 +10,6 @@ import torch
 from PIL import Image
 from torchvision.models import resnet18  # type: ignore[import-untyped]
 
-MODEL_NAME = "ResNet-18/tune_orig_3"
 MAX_IMAGE_PIXELS = 16_000_000
 
 _MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
@@ -55,6 +54,7 @@ def _preprocess(image: bytes) -> torch.Tensor:
 
 class RadiographClassifier:
     def __init__(self, weights: Path) -> None:
+        self.model_name = f"ResNet-18/{weights.stem}"
         self._model: torch.nn.Module = resnet18(weights=None, num_classes=len(LABELS))
         state = torch.load(weights, map_location="cpu", weights_only=True)
         self._model.load_state_dict(state)

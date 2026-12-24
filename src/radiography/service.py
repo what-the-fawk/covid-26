@@ -3,7 +3,7 @@
 from time import perf_counter
 
 from .db import Prediction, PredictionRepository
-from .inference import LABELS, MODEL_NAME, RadiographClassifier
+from .inference import LABELS, RadiographClassifier
 
 
 def classify(
@@ -16,7 +16,7 @@ def classify(
     probabilities = dict(zip(LABELS, scores, strict=True))
     label = max(probabilities, key=probabilities.__getitem__)
     return prediction_repository.add(
-        model_name=MODEL_NAME,
+        model_name=classifier.model_name,
         label=label,
         probabilities=probabilities,
         duration_ms=(perf_counter() - started_at) * 1000,
